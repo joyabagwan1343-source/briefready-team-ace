@@ -1,218 +1,130 @@
 import re
+from schemas import Requirement, Decision, AnalysisResponse
 
-from schemas import (
-    Requirement,
-    Decision,
-    DependencyLink,
-    AnalysisResponse
-)
-
+DELIVERABLES = r"website|web app|mobile app|landing page|dashboard|logo|poster|brochure|video|animation|presentation"
+FEATURES = r"contact form|registration form|registration|online order(?:ing|s)?|payment system|shopping cart|login system|booking system|schedule|blog|gallery|admin panel|newsletter|search functionality|responsive design"
+SCOPE = re.compile(rf"\b({FEATURES}|{DELIVERABLES})\b", re.I)
+INTENT = r"\b(build|create|make|develop|design|need|want|include|require|add|produce|edit|should|must|with)\b"
+HEDGE = r"\b(maybe|possibly|optional|ideally|might|probably|if|unless|later|provided that)\b"
+RELATIVE = r"\b(quickly|soon|asap|urgent|tomorrow|next\s+\w+|this week|this month)\b"
+MONTH = r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
+DATE = re.compile(rf"\b(?:by|before|on)\s+(?:\d{{1,2}}\s+{MONTH}(?:\s+\d{{4}})?|{MONTH}\s+\d{{1,2}}(?:,?\s+\d{{4}})?|\d{{4}}-\d{{2}}-\d{{2}})\b", re.I)
+OWNER = r"\b(?:we|i|client|our team|you|developer|designer|agency)\s+(?:will|must|shall)\s+(?:provide|send|supply|share)\b|\bis responsible for\b"
+COUNT = re.compile(r"\b\d+\s*-?\s*(?:pages?|screens?)\b", re.I)
+DESIGN = r"\b(modern|simple|beautiful|professional|premium|clean)\b"
+STOP = set("a an the our my your new modern simple beautiful professional premium clean build create make develop design need want include require add produce edit should must with and or to for of is be this that".split())
 
 def analyze_request(request: str) -> AnalysisResponse:
-
     requirements = []
     decisions = []
-    links = []
+    seen = set()
 
-    def add_item(text, status, kind, quote=None, question=None):
-
-        item = Requirement(
-            id=f"R{len(requirements) + 1}",
-            text=text,
-            status=status,
-            kind=kind,
-            source_quote=quote,
+    def add(text, status, kind, quote=None, question=None, condition=None):
+        key = (text.casefold(), status, kind, quote)
+        if key in seen:
+            return
+        seen.add(key)
+        requirements.append(Requirement(
+            id=f"R{len(requirements)+1}",
+            text=text, status=status, kind=kind,
+            source_quote=quote, condition=condition,
             evidence_verified=bool(quote and quote in request),
             review_required=True
-        )
+        ))
+        if question and not any(d.question == question for d in decisions):
+            decisions.append(Decision(
+                id=f"D{len(decisions)+1}", question=question, reason=text
+            ))
 
-        requirements.append(item)
-
-        if question:
-            decisions.append(
-                Decision(
-                    id=f"D{len(decisions) + 1}",
-                    question=question,
-                    reason=text
-                )
-            )
-
-        return item
-
-    clauses = re.split(r"(?<=[.!?])\s+|[\n;]+", request)
-
-    scope_pattern = (
-        r"\b(website|web app|mobile app|landing page|"
-        r"dashboard|logo|poster|video|contact form|"
-        r"registration form|schedule|online ordering|"
-        r"payment system|blog|login system)\b"
-    )
-
-    for clause in clauses:
-
-        clause = clause.strip()
-
+    for part in re.split(r"(?<=[.!?])\s+|[\n;]+", request):
+        clause = part.strip()
         if not clause:
             continue
 
-        # Conditional or uncertain statements
-        if re.search(
-            r"\b(maybe|if|possibly|optional|ideally|later)\b",
-            clause,
-            re.I
-        ) or clause.endswith("?"):
-
-            add_item(
-                clause, "unclear", "other", clause,
-                f"Could you clarify: {clause}"
-            )
-
+        if re.search(HEDGE, clause, re.I) or clause.endswith("?"):
+            kind = "timeline" if re.search(r"\b(launch|deadline|deliver)\b", clause, re.I) else "other"
+            add(clause, "unclear", kind, clause,
+                f"Could you confirm this condition or request: {clause}",
+                condition=clause if re.search(r"\b(if|unless|provided that)\b", clause, re.I) else None)
             continue
 
-        # Explicit exclusions
-        if re.match(
-            r"^(no\b|do not\b|don't\b|exclude\b)",
-            clause,
-            re.I
-        ):
-
-            add_item(
-                clause, "confirmed", "exclusion", clause
-            )
-
+        if re.match(r"^(no\b|do not\b|don't\b|exclude\b|must not\b)", clause, re.I):
+            add(clause, "confirmed", "exclusion", clause)
             continue
 
-        # Mixed negation requires review
-        if re.search(r"\b(not|without|no)\b", clause, re.I):
+        if re.search(r"\b(not|without|no)\b|n't\b", clause, re.I):
+            add(clause, "unclear", "constraint", clause,
+                "Which features are included, and which are excluded?")
+            continue
 
-            add_item(
-                clause, "unclear", "constraint", clause,
-                "Please confirm what is included and excluded."
-            )
-
+        if re.search(OWNER, clause, re.I):
+            add(clause, "confirmed", "responsibility", clause)
             continue
 
         found = False
+        matches = list(SCOPE.finditer(clause))
+        explicit = bool(re.search(INTENT, clause, re.I))
+        for match in matches:
+            word = match.group()
+            if not explicit and clause.rstrip(".").strip().lower() != word.lower():
+                continue
 
-        # Extract recognized deliverables and features
-        if re.search(
-            r"\b(build|create|make|develop|design|need|"
-            r"want|include|have|require|add)\b",
-            clause,
-            re.I
-        ):
-
-            for match in re.finditer(
-                scope_pattern, clause, re.I
-            ):
-
-                text = match.group()
-
-                kind = (
-                    "feature"
-                    if "form" in text.lower()
-                    else "deliverable"
-                )
-
-                add_item(
-                    text.capitalize(),
-                    "confirmed",
-                    kind,
-                    clause
-                )
-
-                found = True
-
-        # Ambiguous design terms
-        for match in re.finditer(
-            r"\b(modern|simple|beautiful|professional)\b",
-            clause,
-            re.I
-        ):
-
-            add_item(
-                f"Design: {match.group()}",
-                "unclear",
-                "constraint",
-                clause,
-                "Can you provide a design reference?"
-            )
-
+            kind = "feature" if re.fullmatch(FEATURES, word, re.I) else "deliverable"
+            text = word
+            if kind == "deliverable" and word.lower() in ("website", "web app", "mobile app", "logo", "poster", "video"):
+                previous = re.search(r"([\w-]+)\s+$", clause[:match.start()])
+                if previous and previous.group(1).lower() not in STOP:
+                    text = previous.group(1) + " " + word
+            add(text[0].upper() + text[1:], "confirmed", kind, clause)
             found = True
 
-        # Ambiguous timeline
-        if re.search(r"\b(quickly|soon|asap|urgent)\b", clause, re.I):
+        for match in COUNT.finditer(clause):
+            approximate = bool(re.search(r"\b(about|around|approximately|roughly|up to)\s*$", clause[:match.start()], re.I))
+            add(match.group(), "unclear" if approximate else "confirmed",
+                "constraint", clause,
+                "What is the exact number of pages or screens?" if approximate else None)
+            found = True
 
-            add_item(
-                "Delivery timeline",
-                "unclear",
-                "timeline",
-                clause,
-                "What is the exact delivery deadline?"
-            )
+        for match in re.finditer(DESIGN, clause, re.I):
+            add("Design: " + match.group(), "unclear", "constraint", clause,
+                "Can you share a design reference?")
+            found = True
 
+        if re.search(RELATIVE, clause, re.I):
+            add("Delivery timeline", "unclear", "timeline", clause,
+                "What is the exact delivery date?")
+            found = True
+        elif DATE.search(clause):
+            add(DATE.search(clause).group(), "confirmed", "timeline", clause)
             found = True
 
         if not found:
-            add_item(
-                clause, "unclear", "other", clause,
-                f"Please clarify the requirement: {clause}"
-            )
+            add(clause, "unclear", "other", clause,
+                f"Please clarify this requirement: {clause}")
 
-    # Identify missing decisions
     if re.search(r"\bwebsite\b", request, re.I):
+        if not re.search(r"\b(?:home|about|contact|menu|services|products|gallery|faq)\s+pages?\b|\bpages?\s*:", request, re.I):
+            add("Page list", "missing", "feature",
+                question="Which specific pages are required?")
+        if not any(r.kind == "feature" and r.status != "missing" for r in requirements):
+            add("Required functionality", "missing", "feature",
+                question="Which functions must the website support?")
 
-        if not re.search(r"\bpages?\b", request, re.I):
+    if not any(r.kind == "timeline" for r in requirements):
+        add("Delivery deadline", "missing", "timeline",
+            question="When should the project be delivered?")
 
-            add_item(
-                "Page list", "missing", "feature",
-                question="Which pages are required?"
-            )
+    if not any(r.kind == "responsibility" for r in requirements):
+        add("Content ownership", "missing", "responsibility",
+            question="Who supplies content and project assets?")
 
-    if not re.search(
-        r"\b(quickly|soon|asap|deadline|urgent|date)\b|"
-        r"\bby\s+\d",
-        request,
-        re.I
-    ):
-
-        add_item(
-            "Delivery deadline", "missing", "timeline",
-            question="When should the project be delivered?"
-        )
-
-    if not re.search(
-        r"\b(provide|supply|send|responsible)\b",
-        request,
-        re.I
-    ):
-
-        add_item(
-            "Content ownership", "missing", "responsibility",
-            question="Who will provide the content and project assets?"
-        )
-
-    # Generate suggested dependency links
-    for decision in decisions:
-        for item in requirements:
-
-            if (
-                item.status == "confirmed"
-                and item.kind == "deliverable"
-            ):
-
-                links.append(
-                    DependencyLink(
-                        decision_id=decision.id,
-                        requirement_id=item.id,
-                        reason="Potential planning dependency; verify relevance.",
-                        approved=False
-                    )
-                )
+    if not re.search(r"\b(acceptance criteria|definition of done|done when|success criteria)\b", request, re.I):
+        add("Acceptance criteria", "missing", "acceptance_criteria",
+            question="How will the client decide that the work is complete?")
 
     return AnalysisResponse(
         original_request=request,
         requirements=requirements,
         decisions=decisions,
-        links=links
+        links=[]
     )

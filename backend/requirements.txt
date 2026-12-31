@@ -4,3 +4,4 @@ pydantic
 python-dotenv
 pytest
 httpx
+a2wsgi
