@@ -7,7 +7,9 @@ BriefReady transforms vague client requests into structured, reviewable project 
 
 ## Live Demo
 
-https://joyasworld.pythonanywhere.com/
+## Live Demo
+
+https://briefreadycodepulseteamace.pythonanywhere.com/
 
 ## Problem Statement
 
